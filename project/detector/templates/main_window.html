@@ -1,0 +1,283 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>{{ title|default:"Анализатор текста" }}</title>
+
+    <!-- Bootstrap CSS -->
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.1.3/dist/css/bootstrap.min.css" rel="stylesheet">
+
+    <style>
+        body { background-color: #f8f9fa; }
+        .main-container { max-width: 800px; margin: 2rem auto; }
+        .text-area { min-height: 500px; }
+        .result-container { display: none; }
+        .result-visible { display: block; }
+        #textInput {min-height: 450px;}
+        .btn:disabled {
+            cursor: not-allowed;
+            opacity: 0.65;
+        }
+
+        #charCounter {
+            font-size: 0.875rem;
+            margin-top: 0.25rem;
+        }
+
+        .text-warning {
+            color: #ffa100 !important;
+        }
+    </style>
+</head>
+<body>
+    <div class="container main-container">
+        <div class="card shadow">
+            <div class="card-header bg-primary text-white">
+                <h1 class="h3 mb-0">
+                    <i class="fas fa-robot"></i> Детектор AI-текста
+                </h1>
+            </div>
+
+            <div class="card-body">
+                <!-- Форма -->
+                <form id="analysisForm" method="POST" action="{% url 'analyze' %}">
+                    {% csrf_token %}
+
+                    <div class="mb-3">
+                        <label for="textInput" class="form-label fw-bold">
+                            Введите текст для анализа:
+                        </label>
+                        <textarea
+                            id="textInput"
+                            name="text"
+                            class="form-control text-area"
+                            placeholder="Вставьте текст здесь..."
+                            required>{{ input_text|default:"" }}</textarea>
+                        <div class="form-text">
+                            Минимум {{ min_length|default:"300" }} символов, максимум {{ max_length|default:"5000" }} символов
+                        </div>
+                    </div>
+
+                    <div class="d-grid gap-2 d-md-flex justify-content-md-end">
+                        <button type="button" class="btn btn-secondary" onclick="clearForm()">
+                            Очистить
+                        </button>
+                        <button type="submit" class="btn btn-primary" id="analyzeBtn">
+                            Анализировать
+                        </button>
+                    </div>
+                </form>
+
+
+                <!-- Сообщения об ошибках -->
+                {% if has_error %}
+                <div class="alert alert-danger mt-3" role="alert">
+                    <i class="fas fa-exclamation-triangle"></i>
+                    {{ error_message }}
+                </div>
+                {% endif %}
+
+                <!-- Индикатор загрузки -->
+                <div id="loadingIndicator" class="text-center mt-3" style="display: none;">
+                    <div class="spinner-border text-primary" role="status">
+                        <span class="visually-hidden">Загрузка...</span>
+                    </div>
+                    <p class="mt-2 text-muted">Анализируем текст...</p>
+                </div>
+
+                <!-- Результаты -->
+                {% if analysis_result %}
+                <div id="resultContainer" class="mt-4 result-visible">
+                    <div class="card {% if analysis_result.is_ai %}border-danger{% else %}border-success{% endif %}">
+                        <div class="card-header {% if analysis_result.is_ai %}bg-danger text-white{% else %}bg-success text-white{% endif %}">
+                            <h3 class="h5 mb-0">
+                                <i class="fas {{ analysis_result.status_icon|default:'fa-robot' }}"></i>
+                                Результат анализа
+                            </h3>
+                        </div>
+                        <div class="card-body">
+                            <h4 class="card-title">
+                                Текст {{ analysis_result.ai_status }}
+                            </h4>
+
+                            <div class="progress mb-3" style="height: 25px;">
+                                <div class="progress-bar {% if analysis_result.is_ai %}bg-danger{% else %}bg-success{% endif %}"
+                                     role="progressbar"
+                                     style="width: {{ analysis_result.confidence_percent }}%">
+                                    {{ analysis_result.confidence_percent }}%
+                                </div>
+                            </div>
+
+                            <p class="card-text">
+                                <strong>Уверенность:</strong> {{ analysis_result.confidence_level }}
+                                ({{ analysis_result.confidence_percent }}%)
+                            </p>
+
+                            <div class="alert {% if analysis_result.is_ai %}alert-danger{% else %}alert-success{% endif %}">
+                                <i class="fas fa-info-circle"></i>
+                                {% if analysis_result.is_ai %}
+                                С высокой вероятностью этот текст был создан искусственным интеллектом.
+                                {% else %}
+                                С высокой вероятностью этот текст был написан человеком.
+                                {% endif %}
+                            </div>
+
+                            <button class="btn btn-outline-primary" onclick="resetForm()">
+                                <i class="fas fa-redo"></i> Новый анализ
+                            </button>
+                        </div>
+                    </div>
+                </div>
+                {% endif %}
+            </div>
+
+            <div class="card-footer text-muted">
+                <small>
+                    <i class="fas fa-info-circle"></i>
+                    Система определяет, был ли текст создан AI или написан человеком
+                </small>
+            </div>
+        </div>
+    </div>
+
+    <!-- Bootstrap JS -->
+    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.1.3/dist/js/bootstrap.bundle.min.js"></script>
+    <!-- Font Awesome -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0/js/all.min.js"></script>
+
+    <script>
+
+        document.addEventListener('DOMContentLoaded', function() {
+            createCharCounter();
+        });
+
+        document.getElementById('analysisForm').addEventListener('submit', function(e) {
+            e.preventDefault();
+            const textInput = document.getElementById('textInput');
+            const text = textInput.value.trim();
+
+            // Минимальная и максимальная длина (берем из Django или задаем здесь)
+            const minLength = {{ min_length|default:"300" }};
+            const maxLength = {{ max_length|default:"5000" }};
+
+
+            // Проверка на пустоту
+            if (!text) {
+                e.preventDefault();
+                showError('Пожалуйста, введите текст для анализа');
+                textInput.focus();
+                return;
+            }
+
+            // Проверка минимальной длины
+            if (text.length < minLength) {
+                e.preventDefault();
+                showError(`Текст слишком короткий. Минимум ${minLength} символов. Сейчас: ${text.length}`);
+                textInput.focus();
+                return;
+            }
+
+            // Проверка максимальной длины
+            if (text.length > maxLength) {
+                e.preventDefault();
+                showError(`Текст слишком длинный. Максимум ${maxLength} символов. Сейчас: ${text.length}`);
+                textInput.focus();
+                return;
+            }
+            // Проверка на содержание только пробелов
+            if (!text.replace(/\s+/g, '').length) {
+                e.preventDefault();
+                showError('Текст не должен состоять только из пробелов');
+                textInput.focus();
+                return;
+            }
+
+            let russian_chars = 0;
+            for (let char of text) {
+                if (char.charCodeAt(0) >= 1040 && char.charCodeAt(0) <= 1103){
+                    russian_chars+=1;
+                }
+            }
+
+            if (text.length > 0 && (russian_chars / text.length) < 0.5){
+                e.preventDefault();
+                showError('Текст должен содержать как минимум 50% русского текста');
+                textInput.focus();
+                return;
+            }
+
+            setTimeout(() => {
+                this.submit();
+            }, 100);
+
+            // Если все проверки пройдены, форма отправится на сервер
+            // Можно показать индикатор загрузки
+            document.getElementById('analyzeBtn').disabled = true;
+            document.getElementById('analyzeBtn').innerHTML =
+                '<span class="spinner-border spinner-border-sm" role="status"></span> Анализ...';
+        });
+
+        // Функция для показа ошибок
+        function showError(message) {
+            // Удаляем старые ошибки
+            const oldAlerts = document.querySelectorAll('.alert.alert-danger:not(.persistent)');
+            oldAlerts.forEach(alert => alert.remove());
+
+            // Создаем новое сообщение об ошибке
+            const alertHTML = `
+                <div class="alert alert-danger alert-dismissible fade show mt-3" role="alert">
+                    <i class="fas fa-exclamation-triangle"></i>
+                    ${message}
+                    <button type="button" class="btn-close" data-bs-dismiss="alert"></button>
+                </div>
+            `;
+
+            // Вставляем после формы
+            const form = document.getElementById('analysisForm');
+            form.insertAdjacentHTML('afterend', alertHTML);
+        }
+
+
+        document.getElementById('textInput').addEventListener('input', function() {
+            const text = this.value;
+            const minLength = {{ min_length|default:"300"  }};
+            const maxLength = {{ max_length|default:"5000"  }};
+            const counter = document.getElementById('charCounter') || createCharCounter();
+
+            counter.textContent = `${text.length} / ${maxLength} символов`;
+
+            if (text.length < min_length) {
+                counter.classList.add('text-danger');
+                counter.classList.remove('text-success');
+            } else if (text.length > maxLength) {
+                counter.classList.add('text-danger');
+                counter.classList.remove('text-success');
+            } else {
+                counter.classList.add('text-success');
+                counter.classList.remove('text-danger');
+            }
+        });
+
+        function createCharCounter() {
+            const counter = document.createElement('div');
+            counter.id = 'charCounter';
+            counter.className = 'form-text text-end';
+            document.querySelector('[for="textInput"]').appendChild(counter);
+            return counter;
+        }
+
+        function clearForm() {
+            document.querySelector("#analysisForm").querySelector("#textInput").value = '';
+            const counter = document.getElementById('charCounter');
+            const maxLength = {{ max_length|default:"5000"  }};
+            counter.textContent = `0 / ${maxLength} символов`;
+        }
+
+        function resetForm() {
+            clearForm();
+            window.location.href = "{% url 'index' %}";
+        }
+    </script>
+</body>
+</html>
